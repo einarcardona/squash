@@ -11,7 +11,10 @@ service cloud.firestore {
     // Vem som får använda appen. Dokument-id = e-postadress med små bokstäver.
     match /members/{id} {
       allow get: if verified() && (email() == id || isAdmin());
-      allow list, create, update: if isAdmin();
+      allow list: if isAdmin();
+      // En admin kan inte ta ifrån sig själv admin och låsa ute sig.
+      allow create, update: if isAdmin()
+        && (id != email() || request.resource.data.get('admin', false) == true);
       allow delete: if isAdmin() && id != email();
     }
     match /players/{id} {

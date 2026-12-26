@@ -8,6 +8,11 @@ import {
   collection, doc, getDoc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js';
 
+// Reglerna kontrollerar inte varje resultat, så se till att allt som visas är tal.
+const clean = (d) => (d.games
+  ? { ...d, games: Object.fromEntries(Object.entries(d.games).map(([id, n]) => [id, Number(n) || 0])) }
+  : d);
+
 export function createStore(config, emit, onError) {
   const app = initializeApp(config);
   const auth = getAuth(app);
@@ -28,6 +33,9 @@ export function createStore(config, emit, onError) {
     if (!user.emailVerified) return set({ phase: 'verify', email });
     let me;
     try {
+      // Nyss bekräftad adress: den sparade inloggningen vet inte om det förrän den förnyas.
+      const { claims } = await user.getIdTokenResult();
+      if (!claims.email_verified) await user.getIdToken(true);
       me = await getDoc(doc(db, 'members', email));
     } catch (e) {
       return set({ phase: e.code === 'permission-denied' ? 'denied' : 'offline', email });
@@ -41,7 +49,7 @@ export function createStore(config, emit, onError) {
     stops = names.map((name) => onSnapshot(collection(db, name), (snap) => {
       waiting.delete(name);
       set({
-        [name]: snap.docs.map((d) => ({ ...d.data(), id: d.id })),
+        [name]: snap.docs.map((d) => clean({ ...d.data(), id: d.id })),
         ...(waiting.size ? {} : { phase: 'ready' }),
       });
     }, (e) => { if (auth.currentUser) onError(e); }));

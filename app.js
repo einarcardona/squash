@@ -303,6 +303,10 @@ document.addEventListener('submit', async (ev) => {
         break;
       }
       case 'member':
+        if (!draft.id && state.members.some((m) => m.id === f.email.trim().toLowerCase())) {
+          close(); toast('Adressen finns redan i listan. Tryck på den för att ändra.');
+          break;
+        }
         store.saveMember({ email: draft.id ?? f.email.trim(), playerId: f.playerId || null, admin: draft.id === state.email ? true : !!f.admin });
         close(); toast('Behörigheten är sparad.');
         break;
