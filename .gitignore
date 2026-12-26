@@ -1,5 +1,6 @@
 # Riktiga namn och resultat: får aldrig hamna i det publika repot
 squash-import*.json
+squash-export*.json
 
 node_modules/
 *.log

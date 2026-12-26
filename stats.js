@@ -30,6 +30,8 @@ export function winnerOf(games) {
   return top.length > 1 ? TIE : top[0][0];
 }
 
+const FORM = 5; // så många kvällar räknas i formen
+
 export function table(players, evenings) {
   const evs = [...evenings].sort((a, b) => a.date.localeCompare(b.date));
   const winners = evs.map((e) => winnerOf(e.games));
@@ -40,22 +42,49 @@ export function table(players, evenings) {
       const games = results.reduce((a, b) => a + b, 0);
       const wins = winners.filter((w) => w === p.id).length;
       const avg = nights ? games / nights : 0;
-      let stable = null;
-      if (nights > 1 && avg > 0) {
-        const sd = Math.sqrt(results.reduce((s, n) => s + (n - avg) ** 2, 0) / (nights - 1));
-        stable = 1 - sd / avg;
-      }
+      // Egna game minus snittet för dem som var med, kväll för kväll.
+      const over = evs.filter((e) => p.id in e.games).reduce((s, e) => {
+        const all = Object.values(e.games);
+        return s + e.games[p.id] - all.reduce((a, b) => a + b, 0) / all.length;
+      }, 0);
+      const recent = results.slice(-FORM);
+      // En kväll som någon annan vann, som slutade lika eller som spelaren missade bryter sviten.
       let streak = 0;
-      for (let i = winners.length - 1; i >= 0 && winners[i] === p.id; i--) streak++;
+      let longest = 0;
+      for (const w of winners) {
+        streak = w === p.id ? streak + 1 : 0;
+        longest = Math.max(longest, streak);
+      }
       return {
         id: p.id, name: p.name, order: p.order ?? 0,
-        nights, games, wins, avg, stable, streak,
+        nights, games, wins, avg, streak, longest,
+        over: Math.round(over * 1e6) / 1e6 || 0, // tar bort räknefel långt bak i decimalerna
+        form: recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0,
+        formNights: recent.length,
+        best: Math.max(0, ...results),
         attendance: evs.length ? nights / evs.length : 0,
         winRate: nights ? wins / nights : 0,
       };
     })
     .filter((r) => r.nights > 0)
     .sort((a, b) => b.games - a.games || b.wins - a.wins || b.nights - a.nights || a.order - b.order);
+}
+
+// Spelaren mot var och en av de andra. Dueller = kvällar med bara de två, och de räknas också som gemensamma.
+export function meetings(id, players, evenings) {
+  return players.filter((p) => p.id !== id).map((p) => {
+    const shared = evenings.filter((e) => id in e.games && p.id in e.games);
+    const duels = shared.filter((e) => Object.keys(e.games).length === 2);
+    const sum = (who) => duels.reduce((s, e) => s + e.games[who], 0);
+    const more = (a, b) => shared.filter((e) => e.games[a] > e.games[b]).length;
+    const won = more(id, p.id);
+    const lost = more(p.id, id);
+    return {
+      id: p.id, name: p.name,
+      duels: { nights: duels.length, games: sum(id), against: sum(p.id) },
+      shared: { nights: shared.length, won, lost, ties: shared.length - won - lost },
+    };
+  }).filter((m) => m.shared.nights);
 }
 
 // Kväll för kväll för varje spelare: game den kvällen (null = inte med) och sammanlagt hittills.
@@ -79,6 +108,12 @@ export function klippFor(cfg, players) {
   if (!players) return 0;
   const units = cfg.per === 'person' ? players : Math.ceil(players / cfg.perCourt);
   return units * Math.ceil(cfg.minutes / cfg.minutesPerKlipp);
+}
+
+// Hur många kvällar klippen räcker: [om alla kommer, om en saknas].
+export function klippRange(cfg, left, players) {
+  const all = Math.max(2, players);
+  return [all, Math.max(2, all - 1)].map((n) => Math.floor(left / klippFor(cfg, n)));
 }
 
 // Köpta minus använda klipp. Det som registrerades innan räkningen började saknar klipp och räknas inte.

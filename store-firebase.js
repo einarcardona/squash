@@ -104,9 +104,10 @@ export function createStore(config, emit, onError) {
     deleteMember: (email) => send(deleteDoc(doc(db, 'members', email))),
     async importData(data) {
       const b = writeBatch(db);
-      for (const p of data.players) b.set(doc(db, 'players', p.id), { name: p.name, order: p.order, active: p.active });
-      for (const e of data.evenings) b.set(doc(db, 'evenings', e.date), { date: e.date, games: e.games, ...stamp() });
-      for (const p of data.payments) b.set(doc(db, 'payments', `${p.date}_${p.playerId}`), { ...p, ...stamp() });
+      for (const { id, ...p } of data.players) b.set(doc(db, 'players', id), p);
+      for (const e of data.evenings) b.set(doc(db, 'evenings', e.date), { ...e, ...stamp() });
+      for (const { id, ...p } of data.payments) b.set(doc(db, 'payments', id), { ...p, ...stamp() });
+      if (data.klipp) b.set(doc(db, 'settings', 'klipp'), { ...data.klipp, ...stamp() });
       await b.commit();
     },
   };

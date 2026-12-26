@@ -34,4 +34,4 @@ Never upload `squash-import-2026.json` to the repository. It holds your real res
 - `config.js` is not secret. The rules in `firestore.rules` protect the data: only confirmed emails on your list get in.
 - Seasons are automatic: January to June is VT, July to December is HT.
 - Only admins change players and access. Everyone on the list can add, change and delete evenings and purchases.
-- The free plan has no automatic backups.
+- The free plan has no automatic backups. An admin can download one with **Mer > Exportera** and read it back with **Mer > Importera**. The file holds real names and results, so never upload it here.
