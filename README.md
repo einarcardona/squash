@@ -6,7 +6,7 @@ A web app for our squash evenings. GitHub Pages hosts it, Firebase (free Spark p
 
 ### 1. Firebase
 1. Go to https://console.firebase.google.com and create a project. Stay on the Spark plan and skip Analytics.
-2. **Authentication > Sign-in method**: enable **Email/Password**. Leave "Email link" off.
+2. **Authentication > Sign-in method**: enable **Google**, and **Email/Password** as a backup. Leave "Email link" off. Under **Settings > Authorized domains**, add `<your-username>.github.io`.
 3. **Firestore Database > Create database**: pick an EU location (it can't be changed later) and start in **production mode**.
 4. **Firestore > Rules**: replace everything with the contents of `firestore.rules` and publish.
 5. **Firestore > Data**: start a collection called `members`. Document ID = your email in lowercase. Add the field `admin`, type boolean, value `true`. This makes you admin.
@@ -22,7 +22,7 @@ The menu names may differ slightly if Firebase has changed its console.
 Never upload `squash-import-2026.json` to the repository. It holds your real results.
 
 ### 3. First start
-1. Open the app, choose **Skapa konto** and use the email from step 1.5. Confirm it through the link you get.
+1. Open the app, choose **Logga in med Google** with the email from step 1.5. Without a Google account: choose **Skapa konto** and confirm the email through the link you get.
 2. **Mer > Importera**: choose `squash-import-2026.json`.
 3. **Mer > Vilka får logga in**: add your friends' emails and send them the app link.
 

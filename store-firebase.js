@@ -2,6 +2,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebas
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   sendEmailVerification, sendPasswordResetEmail, signOut,
+  GoogleAuthProvider, signInWithPopup,
 } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
@@ -61,7 +62,11 @@ export function createStore(config, emit, onError) {
   const stamp = () => ({ updatedBy: state.email, updatedAt: new Date().toISOString() });
   const put = (name, id, data) => send(setDoc(doc(db, name, id), data));
 
+  const google = new GoogleAuthProvider();
+  google.setCustomParameters({ prompt: 'select_account' }); // låt alltid personen välja konto
+
   return {
+    signInGoogle: () => signInWithPopup(auth, google),
     signIn: (email, pw) => signInWithEmailAndPassword(auth, email, pw),
     async signUp(email, pw) {
       const { user } = await createUserWithEmailAndPassword(auth, email, pw);

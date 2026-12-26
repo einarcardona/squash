@@ -36,9 +36,17 @@ const ERR = {
   'auth/invalid-email': 'E-postadressen ser inte rätt ut.',
   'auth/too-many-requests': 'För många försök. Vänta en stund och prova igen.',
   'auth/network-request-failed': 'Ingen kontakt med servern. Kolla nätet och prova igen.',
+  'auth/operation-not-allowed': 'Det här sättet att logga in är inte påslaget.',
+  'auth/popup-blocked': 'Webbläsaren stoppade Googles fönster. Tillåt popup-fönster och prova igen.',
   'permission-denied': 'Du har inte behörighet att göra det här.',
 };
-const fail = (e) => { console.error(e); toast(ERR[e.code] || `Något gick fel (${e.code || e.message}).`); };
+// Personen stängde själv Googles fönster: inget fel att visa.
+const CANCELLED = ['auth/popup-closed-by-user', 'auth/cancelled-popup-request'];
+const fail = (e) => {
+  if (CANCELLED.includes(e.code)) return;
+  console.error(e);
+  toast(ERR[e.code] || `Något gick fel (${e.code || e.message}).`);
+};
 
 /* ---------- Vyer ---------- */
 
@@ -118,7 +126,7 @@ function moreView() {
     <section><h2>Vilka får logga in</h2><div class="list">${[...state.members].sort((a, b) => a.id.localeCompare(b.id)).map((m) => `
       <button class="row" data-a="edit-member" data-v="${esc(m.id)}"><span class="grow" style="overflow-wrap:anywhere"><b>${esc(m.id)}</b><br><span class="muted">${m.playerId ? esc(nameOf(m.playerId)) : 'Ingen spelare kopplad'}${m.admin ? ', admin' : ''}</span></span></button>`).join('')}
       <button class="row" data-a="new-member">Lägg till e-postadress</button></div>
-      <p class="muted">Lägg till adressen här. Sedan skapar personen sitt konto i appen med samma adress.</p></section>
+      <p class="muted">Lägg till adressen här. Sedan loggar personen in med Google, eller skapar ett konto, med samma adress.</p></section>
     <section><h2>Importera</h2>
       <label class="btn" style="display:grid;place-items:center">Välj importfil<input type="file" accept=".json,application/json" data-change="import" hidden></label>
       <p class="muted">Kvällar med samma datum skrivs över.</p></section>`;
@@ -127,6 +135,12 @@ function moreView() {
 }
 
 const empty = (t) => `<p class="muted" style="padding:24px 0">${t}</p>`;
+
+const GOOGLE_G = `<svg viewBox="0 0 48 48" width="28" height="28" aria-hidden="true"><circle cx="24" cy="24" r="24" fill="#fff"/><g transform="translate(9 9) scale(.625)">
+  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></g></svg>`;
 
 function gateView() {
   const wrap = (title, body) => `<div class="gate"><div class="ball"></div><h1>${title}</h1>${body}</div>`;
@@ -143,10 +157,13 @@ function gateView() {
       const t = {
         in: ['Squashtabellen', 'Logga in'], up: ['Skapa konto', 'Skapa konto'], reset: ['Nytt lösenord', 'Skicka länk'],
       }[gate];
-      return wrap(t[0], `<form class="stack" data-form="auth">
+      const google = gate !== 'in' ? '' : `
+        <button class="btn go google" data-a="google">${GOOGLE_G}Logga in med Google</button>
+        <p class="or muted">eller med e-post</p>`;
+      return wrap(t[0], `${google}<form class="stack" data-form="auth">
         <label class="field">E-post<input name="email" type="email" autocomplete="username" required></label>
         ${gate === 'reset' ? '' : `<label class="field">Lösenord<input name="pw" type="password" minlength="6" autocomplete="${gate === 'up' ? 'new-password' : 'current-password'}" required></label>`}
-        <button class="btn go">${t[1]}</button></form>
+        <button class="btn ${gate === 'in' ? '' : 'go'}">${t[1]}</button></form>
         <div>${gate === 'in'
     ? '<button class="link" data-a="gate" data-v="up">Skapa konto</button> &nbsp; <button class="link" data-a="gate" data-v="reset">Glömt lösenordet?</button>'
     : '<button class="link" data-a="gate" data-v="in">Till inloggningen</button>'}</div>`);
@@ -252,6 +269,7 @@ const actions = {
     if (draft.kind === 'member') store.deleteMember(draft.id);
     close(); toast('Borttaget.');
   },
+  google: () => store.signInGoogle(),
   signout: () => store.signOut(),
   recheck: () => store.recheck(),
   async resend() { await store.resend(); toast('Ny länk skickad.'); },
@@ -283,7 +301,7 @@ document.addEventListener('change', async (ev) => {
 document.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = Object.fromEntries(new FormData(ev.target));
-  const btn = ev.target.querySelector('.btn.go');
+  const btn = ev.target.querySelector('.btn:not([type=button])');
   if (btn) btn.disabled = true;
   try {
     switch (ev.target.dataset.form) {

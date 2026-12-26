@@ -98,5 +98,9 @@ dialog::backdrop { background: rgba(15, 42, 46, .6); }
 .ball { width: 60px; height: 60px; border-radius: 50%; background: linear-gradient(160deg, var(--petrol), var(--petrol-deep)); display: flex; align-items: center; justify-content: center; gap: 7px; }
 .ball::before, .ball::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--sand); }
 
+.google { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.or { display: flex; align-items: center; gap: 12px; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+
 #toast { position: fixed; z-index: 9; left: 50%; transform: translateX(-50%); top: calc(88px + env(safe-area-inset-top)); width: max-content; max-width: 88vw; background: var(--ink); color: var(--wall); padding: 12px 20px; border-radius: 18px; }
 #toast:empty { display: none; }
