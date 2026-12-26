@@ -215,8 +215,8 @@ function cardsView() {
   return `${klippView()}
     <section><h2>Turordning</h2><div class="list">${queue.map((p, i) => `
       <div class="row ${i ? '' : 'leader'}"><span class="pos num">${i + 1}</span>
-        <span class="grow"><b>${esc(p.name)}</b><br><span class="muted">${p.dates[0] ? `Köpte senast ${longDate(p.dates[0])}` : 'Har inte köpt än'}</span></span>
-        ${i ? '' : '<span>Köper nästa</span>'}</div>`).join('')}</div></section>
+        <span class="grow"><b>${esc(p.name)}</b><br>${i ? '' : 'Köper nästa<br>'}<span class="muted">${p.dates[0] ? `Köpte senast ${longDate(p.dates[0])}` : 'Har inte köpt än'}</span></span>
+        <span class="right"><span class="big num">${p.dates.length}</span><span class="muted">${p.dates.length === 1 ? 'köpt' : 'köpta'} kort</span></span></div>`).join('')}</div></section>
     <section><h2>Köp</h2>${list.length ? `<div class="list">${list.map((p) => `
       <button class="row" data-a="edit-payment" data-v="${esc(p.id)}"><span class="grow"><b>${esc(nameOf(p.playerId))}</b><br><span class="muted">${longDate(p.date)}</span></span><span class="num">${kr(p.cost)}</span></button>`).join('')}</div>
       <p class="muted">Totalt ${kr(list.reduce((s, p) => s + p.cost, 0))}.</p>` : empty('Inga köp än.')}</section>`;
