@@ -1,0 +1,7 @@
+# Riktiga namn och resultat: får aldrig hamna i det publika repot
+squash-import*.json
+
+node_modules/
+*.log
+.firebase/
+.DS_Store

@@ -1,0 +1,334 @@
+import { table, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, TIE } from './stats.js';
+import { firebaseConfig } from './config.js';
+
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const pct = (n) => (n === null ? '–' : `${Math.round(n * 100)} %`);
+const dec = (n) => n.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const kr = (n) => `${n.toLocaleString('sv-SE')} kr`;
+const today = () => new Date().toLocaleDateString('sv-SE');
+const niceDate = (d, o = { day: 'numeric', month: 'short' }) => new Date(d + 'T12:00').toLocaleDateString('sv-SE', o);
+const longDate = (d) => niceDate(d, { day: 'numeric', month: 'short', year: 'numeric' });
+
+let store;
+let state = { phase: 'loading' };
+let tab = 'table';
+let season = null;
+let gate = 'in';
+let draft = null; // öppet formulär
+let armed = null; // knapp som väntar på en andra tryckning
+
+const nameOf = (id) => state.players.find((p) => p.id === id)?.name ?? 'Okänd';
+const sorted = () => [...state.players].sort((a, b) => a.order - b.order);
+const active = () => sorted().filter((p) => p.active !== false);
+const inSeason = () => state.evenings.filter((e) => season === 'all' || seasonOf(e.date) === season);
+
+function toast(text) {
+  $('#toast').textContent = text;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { $('#toast').textContent = ''; }, 4500);
+}
+
+const ERR = {
+  'auth/invalid-credential': 'Fel e-post eller lösenord.',
+  'auth/email-already-in-use': 'Det finns redan ett konto med den adressen. Logga in i stället.',
+  'auth/weak-password': 'Välj ett lösenord med minst 6 tecken.',
+  'auth/invalid-email': 'E-postadressen ser inte rätt ut.',
+  'auth/too-many-requests': 'För många försök. Vänta en stund och prova igen.',
+  'auth/network-request-failed': 'Ingen kontakt med servern. Kolla nätet och prova igen.',
+  'permission-denied': 'Du har inte behörighet att göra det här.',
+};
+const fail = (e) => { console.error(e); toast(ERR[e.code] || `Något gick fel (${e.code || e.message}).`); };
+
+/* ---------- Vyer ---------- */
+
+function render() {
+  if (state.phase !== 'ready') { $('#app').innerHTML = gateView(); return; }
+  const seasons = seasonsOf(state.evenings, today());
+  // Visa senaste säsongen som har resultat tills första kvällen i den nya är spelad.
+  if (!season) season = state.evenings.length ? seasonsOf(state.evenings)[0] : seasons[0];
+  const picker = tab === 'table' || tab === 'evenings'
+    ? `<select data-change="season" aria-label="Säsong">${[...seasons, 'all'].map((s) =>
+      `<option value="${s}" ${s === season ? 'selected' : ''}>${s === 'all' ? 'Alla säsonger' : s}</option>`).join('')}</select>` : '';
+  const titles = { table: 'Tabell', evenings: 'Kvällar', cards: 'Klippkort', more: 'Mer' };
+  const views = { table: tableView, evenings: eveningsView, cards: cardsView, more: moreView };
+  $('#app').innerHTML = `
+    <header class="top"><div class="bar"><h1>${titles[tab]}</h1>${picker}</div></header>
+    <main>${views[tab]()}</main>
+    ${tab === 'table' || tab === 'evenings' ? '<button class="btn go fab" data-a="new-evening">Lägg till kväll</button>' : ''}
+    ${tab === 'cards' ? '<button class="btn go fab" data-a="new-payment">Lägg till köp</button>' : ''}
+    <nav aria-label="Meny"><div>${Object.entries(titles).map(([k, t]) =>
+      `<button data-a="tab" data-v="${k}" ${k === tab ? 'aria-current="page"' : ''}>${t}</button>`).join('')}</div></nav>`;
+}
+
+function tableView() {
+  const evs = inSeason();
+  const rows = table(state.players, evs);
+  if (!rows.length) return empty('Inga kvällar än den här säsongen. Lägg till den första när ni har spelat.');
+  return `
+    <section>
+      <div class="list">${rows.map((r, i) => `
+        <button class="row ${i ? '' : 'leader'}" data-a="player" data-v="${esc(r.id)}">
+          <span class="pos num">${i + 1}</span>
+          <span class="grow"><b>${esc(r.name)}</b><br><span class="muted">${r.wins} ${r.wins === 1 ? 'vunnen kväll' : 'vunna kvällar'}, ${r.nights} spelade${r.streak > 1 ? `, ${r.streak} raka` : ''}</span></span>
+          <span class="right"><span class="big num">${r.games}</span><span class="muted">game</span></span>
+        </button>`).join('')}
+      </div>
+      <p class="muted">${evs.length} spelkvällar. Flest game vinner. Vid lika avgör vunna kvällar, sedan närvaro.</p>
+    </section>`;
+}
+
+const scores = (games) => {
+  const win = winnerOf(games);
+  return Object.entries(games)
+    .sort((a, b) => b[1] - a[1])
+    .map(([id, n]) => `<span class="num ${id === win ? 'w' : ''}">${esc(nameOf(id))} ${n}</span>`).join('');
+};
+
+function eveningsView() {
+  const evs = inSeason().sort((a, b) => b.date.localeCompare(a.date));
+  if (!evs.length) return empty('Inga kvällar än den här säsongen.');
+  return `<section><div class="list">${evs.map((e) => `
+    <button class="row" data-a="edit-evening" data-v="${e.date}">
+      <span class="date"><b>${niceDate(e.date)}</b><br><span class="muted">v. ${isoWeek(e.date)}</span></span>
+      <span class="grow"><span class="scores">${scores(e.games)}</span>${winnerOf(e.games) === TIE ? '<span class="muted">Oavgjort</span>' : ''}</span>
+    </button>`).join('')}</div>
+    <p class="muted">Tryck på en kväll för att ändra den.</p></section>`;
+}
+
+function cardsView() {
+  const queue = cardQueue(state.players, state.payments);
+  const list = [...state.payments].sort((a, b) => b.date.localeCompare(a.date) || nameOf(a.playerId).localeCompare(nameOf(b.playerId)));
+  if (!queue.length) return empty('Lägg till spelare under Mer först.');
+  return `
+    <section><h2>Turordning</h2><div class="list">${queue.map((p, i) => `
+      <div class="row ${i ? '' : 'leader'}"><span class="pos num">${i + 1}</span>
+        <span class="grow"><b>${esc(p.name)}</b><br><span class="muted">${p.dates[0] ? `Köpte senast ${longDate(p.dates[0])}` : 'Har inte köpt än'}</span></span>
+        ${i ? '' : '<span>Köper nästa</span>'}</div>`).join('')}</div></section>
+    <section><h2>Köp</h2>${list.length ? `<div class="list">${list.map((p) => `
+      <button class="row" data-a="edit-payment" data-v="${esc(p.id)}"><span class="grow"><b>${esc(nameOf(p.playerId))}</b><br><span class="muted">${longDate(p.date)}</span></span><span class="num">${kr(p.cost)}</span></button>`).join('')}</div>
+      <p class="muted">Totalt ${kr(list.reduce((s, p) => s + p.cost, 0))}.</p>` : empty('Inga köp än.')}</section>`;
+}
+
+function moreView() {
+  const adminPart = !state.admin ? '' : `
+    <section><h2>Spelare</h2><div class="list">${sorted().map((p) => `
+      <button class="row" data-a="edit-player" data-v="${esc(p.id)}"><b class="grow">${esc(p.name)}</b>${p.active === false ? '<span class="muted">Spelar inte längre</span>' : ''}</button>`).join('')}
+      <button class="row" data-a="new-player">Lägg till spelare</button></div></section>
+    <section><h2>Vilka får logga in</h2><div class="list">${[...state.members].sort((a, b) => a.id.localeCompare(b.id)).map((m) => `
+      <button class="row" data-a="edit-member" data-v="${esc(m.id)}"><span class="grow" style="overflow-wrap:anywhere"><b>${esc(m.id)}</b><br><span class="muted">${m.playerId ? esc(nameOf(m.playerId)) : 'Ingen spelare kopplad'}${m.admin ? ', admin' : ''}</span></span></button>`).join('')}
+      <button class="row" data-a="new-member">Lägg till e-postadress</button></div>
+      <p class="muted">Lägg till adressen här. Sedan skapar personen sitt konto i appen med samma adress.</p></section>
+    <section><h2>Importera</h2>
+      <label class="btn" style="display:grid;place-items:center">Välj importfil<input type="file" accept=".json,application/json" data-change="import" hidden></label>
+      <p class="muted">Kvällar med samma datum skrivs över.</p></section>`;
+  return `${adminPart}
+    <section><h2>Konto</h2><p class="muted">Inloggad som ${esc(state.email)}</p><button class="btn" data-a="signout">Logga ut</button></section>`;
+}
+
+const empty = (t) => `<p class="muted" style="padding:24px 0">${t}</p>`;
+
+function gateView() {
+  const wrap = (title, body) => `<div class="gate"><div class="ball"></div><h1>${title}</h1>${body}</div>`;
+  const out = '<button class="link" data-a="signout">Logga ut</button>';
+  switch (state.phase) {
+    case 'loading': return wrap('Squashtabellen', '<p class="muted">Laddar…</p>');
+    case 'setup': return wrap('Nästan klart', '<p>Fyll i Firebase-värdena i config.js. Stegen står i README.</p>');
+    case 'offline': return wrap('Ingen kontakt', '<p>Kolla nätet och prova igen.</p><button class="btn go" data-a="recheck">Försök igen</button>');
+    case 'verify': return wrap('Bekräfta din e-post', `<p>Vi har skickat en länk till ${esc(state.email)}. Tryck på den och kom sedan tillbaka hit. Kolla skräpposten om den inte syns.</p>
+      <div class="stack"><button class="btn go" data-a="recheck">Jag har bekräftat</button><button class="btn" data-a="resend">Skicka igen</button>${out}</div>`);
+    case 'denied': return wrap('Du är inte tillagd än', `<p>Be den som sköter appen att lägga till ${esc(state.email)}.</p>
+      <div class="stack"><button class="btn go" data-a="recheck">Försök igen</button>${out}</div>`);
+    default: {
+      const t = {
+        in: ['Squashtabellen', 'Logga in'], up: ['Skapa konto', 'Skapa konto'], reset: ['Nytt lösenord', 'Skicka länk'],
+      }[gate];
+      return wrap(t[0], `<form class="stack" data-form="auth">
+        <label class="field">E-post<input name="email" type="email" autocomplete="username" required></label>
+        ${gate === 'reset' ? '' : `<label class="field">Lösenord<input name="pw" type="password" minlength="6" autocomplete="${gate === 'up' ? 'new-password' : 'current-password'}" required></label>`}
+        <button class="btn go">${t[1]}</button></form>
+        <div>${gate === 'in'
+    ? '<button class="link" data-a="gate" data-v="up">Skapa konto</button> &nbsp; <button class="link" data-a="gate" data-v="reset">Glömt lösenordet?</button>'
+    : '<button class="link" data-a="gate" data-v="in">Till inloggningen</button>'}</div>`);
+    }
+  }
+}
+
+/* ---------- Formulär i bottenpanel ---------- */
+
+const head = (t) => `<div class="head"><h2>${t}</h2><button class="link" data-a="close">Stäng</button></div>`;
+const del = (what) => `<button type="button" class="btn warn" data-a="delete">${armed ? `Tryck igen för att ta bort ${what}` : 'Ta bort'}</button>`;
+const playerOptions = (list, sel, none) => (none ? `<option value="">${none}</option>` : '')
+  + list.map((p) => `<option value="${esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+
+const sheets = {
+  evening(d) {
+    const played = Object.keys(d.games);
+    const win = winnerOf(d.games);
+    // Ta med spelare som slutat om de finns i en gammal kväll.
+    const list = sorted().filter((p) => p.active !== false || p.id in d.games);
+    const clash = d.date !== d.old && state.evenings.some((e) => e.date === d.date);
+    return `${head(d.old ? 'Ändra kväll' : 'Ny kväll')}
+      <label class="field">Datum<input type="date" data-change="date" value="${d.date}" max="${today()}" required></label>
+      <div>${list.map((p) => {
+    const on = p.id in d.games;
+    return `<div class="player ${on ? '' : 'off'}"><label class="check"><input type="checkbox" data-change="played" data-v="${esc(p.id)}" ${on ? 'checked' : ''}>${esc(p.name)}</label>
+        ${on ? `<div class="step"><button type="button" data-a="dec" data-v="${esc(p.id)}" aria-label="Minska ${esc(p.name)}">−</button><output class="num" aria-label="${esc(p.name)} game">${d.games[p.id]}</output><button type="button" data-a="inc" data-v="${esc(p.id)}" aria-label="Öka ${esc(p.name)}">+</button></div>` : '<span class="muted">Inte med</span>'}</div>`;
+  }).join('')}</div>
+      <p class="verdict" role="status">${clash ? 'Det finns redan en kväll det datumet. Ändra den i stället.' : !played.length ? 'Kryssa i vilka som spelade.' : win === TIE ? 'Oavgjort' : `${esc(nameOf(win))} vinner kvällen`}</p>
+      <button class="btn go" data-a="save" ${clash || !played.length || !d.date ? 'disabled' : ''}>Spara kväll</button>
+      ${d.old ? del('kvällen') : ''}`;
+  },
+  payment: (d) => `${head(d.id ? 'Köp' : 'Nytt köp')}
+      <form class="stack" data-form="payment">
+      ${d.id ? `<p><b>${esc(nameOf(d.playerId))}</b><br>${longDate(d.date)}, ${kr(d.cost)}</p>${del('köpet')}` : `
+      <label class="field">Vem köpte?<select name="playerId">${playerOptions(active(), d.playerId)}</select></label>
+      <label class="field">Datum<input name="date" type="date" value="${d.date}" required></label>
+      <label class="field">Kostnad (kr)<input name="cost" type="number" inputmode="numeric" min="0" value="${d.cost}" required></label>
+      <button class="btn go">Spara köp</button>`}</form>`,
+  player: (d) => `${head(d.id ? 'Ändra spelare' : 'Ny spelare')}
+      <form class="stack" data-form="player">
+      <label class="field">Namn<input name="name" maxlength="30" value="${esc(d.name)}" required></label>
+      <label class="check"><input type="checkbox" name="active" ${d.active === false ? '' : 'checked'}>Spelar just nu</label>
+      <button class="btn go">Spara spelare</button></form>`,
+  member: (d) => `${head(d.id ? 'Ändra behörighet' : 'Ny e-postadress')}
+      <form class="stack" data-form="member">
+      ${d.id ? `<p style="overflow-wrap:anywhere"><b>${esc(d.id)}</b></p>` : '<label class="field">E-post<input name="email" type="email" autocapitalize="none" required></label>'}
+      <label class="field">Spelare<select name="playerId">${playerOptions(sorted(), d.playerId, 'Ingen')}</select></label>
+      ${d.id === state.email ? '' : `<label class="check"><input type="checkbox" name="admin" ${d.admin ? 'checked' : ''}>Admin: får ändra spelare och behörigheter</label>`}
+      <button class="btn go">Spara</button>${d.id && d.id !== state.email ? del('behörigheten') : ''}</form>`,
+  stats(d) {
+    const r = table(state.players, inSeason()).find((x) => x.id === d.id);
+    if (!r) return head('Statistik');
+    const cell = (v, t) => `<div><strong class="num">${v}</strong><span class="muted">${t}</span></div>`;
+    return `${head(esc(r.name))}<p class="muted">${season === 'all' ? 'Alla säsonger' : season}</p><div class="stats">
+      ${cell(r.games, 'game totalt')}${cell(dec(r.avg), 'game per kväll')}
+      ${cell(r.wins, 'vunna kvällar')}${cell(pct(r.winRate), 'av spelade kvällar vunna')}
+      ${cell(pct(r.attendance), 'deltagande')}${cell(pct(r.stable), 'stabilt spel')}
+      ${cell(r.streak, 'vinster i rad just nu')}${cell(r.nights, 'spelade kvällar')}</div>
+      <p class="muted">Stabilt spel visar hur jämna resultaten är från kväll till kväll. 100 % betyder lika många game varje gång.</p>`;
+  },
+};
+
+function drawSheet() {
+  const f = document.activeElement?.dataset;
+  const key = f?.v && $('#sheet').contains(document.activeElement) ? [f.a, f.change, f.v] : null;
+  $('#sheet').innerHTML = `<div class="stack">${sheets[draft.kind](draft)}</div>`;
+  if (key) [...$('#sheet').querySelectorAll('[data-v]')].find((el) => el.dataset.a === key[0] && el.dataset.change === key[1] && el.dataset.v === key[2])?.focus();
+}
+function open(kind, data = {}) { draft = { kind, ...data }; armed = null; drawSheet(); $('#sheet').showModal(); $('#sheet').scrollTop = 0; }
+const close = () => $('#sheet').close();
+$('#sheet').addEventListener('close', () => { draft = null; armed = null; });
+
+/* ---------- Händelser ---------- */
+
+const actions = {
+  tab(v) { tab = v; render(); scrollTo(0, 0); },
+  gate(v) { gate = v; render(); },
+  close,
+  player: (id) => open('stats', { id }),
+  'new-evening': () => (active().length ? open('evening', { old: null, date: today(), games: {} }) : toast('Lägg till spelare under Mer först.')),
+  'edit-evening': (d) => open('evening', { old: d, date: d, games: { ...state.evenings.find((e) => e.date === d).games } }),
+  'new-payment'() {
+    const last = [...state.payments].sort((a, b) => b.date.localeCompare(a.date))[0];
+    open('payment', { playerId: cardQueue(state.players, state.payments)[0]?.id, date: today(), cost: last?.cost ?? '' });
+  },
+  'edit-payment': (id) => open('payment', state.payments.find((p) => p.id === id)),
+  'new-player': () => open('player', { name: '' }),
+  'edit-player': (id) => open('player', state.players.find((p) => p.id === id)),
+  'new-member': () => open('member', {}),
+  'edit-member': (id) => open('member', state.members.find((m) => m.id === id)),
+  inc(id) { draft.games[id] = Math.min(99, draft.games[id] + 1); drawSheet(); },
+  dec(id) { draft.games[id] = Math.max(0, draft.games[id] - 1); drawSheet(); },
+  save() {
+    store.saveEvening(draft.old, { date: draft.date, games: draft.games });
+    season = seasonOf(draft.date);
+    close(); render(); toast('Kvällen är sparad.');
+  },
+  delete() {
+    if (!armed) { armed = true; $('#sheet [data-a=delete]').textContent = 'Tryck igen för att ta bort'; return; }
+    if (draft.kind === 'evening') store.deleteEvening(draft.old);
+    if (draft.kind === 'payment') store.deletePayment(draft.id);
+    if (draft.kind === 'member') store.deleteMember(draft.id);
+    close(); toast('Borttaget.');
+  },
+  signout: () => store.signOut(),
+  recheck: () => store.recheck(),
+  async resend() { await store.resend(); toast('Ny länk skickad.'); },
+};
+
+document.addEventListener('click', async (ev) => {
+  if (ev.target === $('#sheet')) return close(); // tryck utanför panelen
+  const b = ev.target.closest('[data-a]');
+  if (!b || b.disabled) return;
+  try { await actions[b.dataset.a](b.dataset.v); } catch (e) { fail(e); }
+});
+
+document.addEventListener('change', async (ev) => {
+  const { change, v } = ev.target.dataset;
+  if (change === 'season') { season = ev.target.value; render(); }
+  if (change === 'date') { draft.date = ev.target.value; drawSheet(); }
+  if (change === 'played') { if (ev.target.checked) draft.games[v] = 0; else delete draft.games[v]; drawSheet(); }
+  if (change === 'import') {
+    try {
+      const data = JSON.parse(await ev.target.files[0].text());
+      if (!data.players || !data.evenings || !data.payments) throw new Error('fel sorts fil');
+      await store.importData(data);
+      season = null; render();
+      toast(`Importerade ${data.evenings.length} kvällar och ${data.payments.length} köp.`);
+    } catch (e) { fail(e); }
+  }
+});
+
+document.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const f = Object.fromEntries(new FormData(ev.target));
+  const btn = ev.target.querySelector('.btn.go');
+  if (btn) btn.disabled = true;
+  try {
+    switch (ev.target.dataset.form) {
+      case 'auth':
+        if (gate === 'in') await store.signIn(f.email.trim(), f.pw);
+        else if (gate === 'up') await store.signUp(f.email.trim(), f.pw);
+        else { await store.reset(f.email.trim()); gate = 'in'; render(); toast('Om adressen har ett konto kommer en länk dit.'); }
+        break;
+      case 'payment':
+        store.savePayment({ playerId: f.playerId, date: f.date, cost: Number(f.cost) });
+        close(); toast('Köpet är sparat.');
+        break;
+      case 'player': {
+        const order = draft.order ?? Math.max(0, ...state.players.map((p) => p.order)) + 1;
+        store.savePlayer({ id: draft.id ?? `p${Date.now().toString(36)}`, name: f.name.trim(), order, active: !!f.active });
+        close(); toast('Spelaren är sparad.');
+        break;
+      }
+      case 'member':
+        store.saveMember({ email: draft.id ?? f.email.trim(), playerId: f.playerId || null, admin: draft.id === state.email ? true : !!f.admin });
+        close(); toast('Behörigheten är sparad.');
+        break;
+      default:
+    }
+  } catch (e) { fail(e); } finally { if (btn) btn.disabled = false; }
+});
+
+/* ---------- Start ---------- */
+
+function emit(next) {
+  const phaseSame = next.phase === state.phase;
+  state = next;
+  // Rita inte om inloggningsformuläret medan någon skriver.
+  if (phaseSame && state.phase === 'signedout') return;
+  render();
+}
+
+render();
+if (window.createDemoStore) {
+  store = window.createDemoStore(emit);
+} else if (!firebaseConfig.apiKey) {
+  emit({ phase: 'setup' });
+} else {
+  import('./store-firebase.js')
+    .then((m) => { store = m.createStore(firebaseConfig, emit, fail); })
+    .catch((e) => { fail(e); emit({ phase: 'offline' }); });
+  navigator.serviceWorker?.register('sw.js').catch(console.warn);
+}
