@@ -1,4 +1,4 @@
-import { table, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, TIE } from './stats.js';
+import { table, history, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, TIE } from './stats.js';
 import { firebaseConfig } from './config.js';
 
 const $ = (s) => document.querySelector(s);
@@ -50,6 +50,8 @@ const fail = (e) => {
 
 /* ---------- Vyer ---------- */
 
+const BALL = '<span class="ball" aria-hidden="true"></span>';
+
 function render() {
   if (state.phase !== 'ready') { $('#app').innerHTML = gateView(); return; }
   const seasons = seasonsOf(state.evenings, today());
@@ -61,7 +63,7 @@ function render() {
   const titles = { table: 'Tabell', evenings: 'Kvällar', cards: 'Klippkort', more: 'Mer' };
   const views = { table: tableView, evenings: eveningsView, cards: cardsView, more: moreView };
   $('#app').innerHTML = `
-    <header class="top"><div class="bar"><h1>${titles[tab]}</h1>${picker}</div></header>
+    <header class="top"><div class="bar">${BALL}<h1>${titles[tab]}</h1>${picker}</div></header>
     <main>${views[tab]()}</main>
     ${tab === 'table' || tab === 'evenings' ? '<button class="btn go fab" data-a="new-evening">Lägg till kväll</button>' : ''}
     ${tab === 'cards' ? '<button class="btn go fab" data-a="new-payment">Lägg till köp</button>' : ''}
@@ -83,24 +85,95 @@ function tableView() {
         </button>`).join('')}
       </div>
       <p class="muted">${evs.length} spelkvällar. Flest game vinner. Vid lika avgör vunna kvällar, sedan närvaro.</p>
-    </section>`;
+    </section>
+    ${chartView(evs)}
+    ${averageView(rows)}`;
 }
 
-const scores = (games) => {
-  const win = winnerOf(games);
-  return Object.entries(games)
-    .sort((a, b) => b[1] - a[1])
-    .map(([id, n]) => `<span class="num ${id === win ? 'w' : ''}">${esc(nameOf(id))} ${n}</span>`).join('');
-};
+/* Diagram: game per kväll eller sammanlagt. Dra med fingret för att se siffrorna en viss kväll. */
+let chart = null;
+let chartMode = 'night';
+// Färgen följer spelaren, inte placeringen. Från den femte spelaren är linjerna grå.
+const colorOf = (id) => { const i = sorted().findIndex((p) => p.id === id); return i >= 0 && i < 4 ? `var(--p${i})` : 'var(--muted)'; };
+
+function chartView(evs) {
+  chart = null;
+  if (evs.length < 2) return '';
+  const { dates, lines } = history(sorted(), evs);
+  const last = dates.length - 1;
+  const w = Math.max(240, Math.min(600, document.documentElement.clientWidth) - 72); // sidans och kortets marginaler
+  const h = 220; const left = 30; const right = 22; const top = 12; const bottom = 26;
+  const max = Math.max(1, ...lines.flatMap((l) => l[chartMode]));
+  const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000].find((s) => max / s <= 5) ?? 5000;
+  const x = (i) => left + (i / last) * (w - left - right);
+  const y = (n) => h - bottom - (n / max) * (h - top - bottom);
+  chart = { dates, lines, last, x, y, at: last };
+  const grid = [];
+  for (let n = 0; n <= max; n += step) grid.push(`<line x1="${left}" x2="${w - right}" y1="${y(n)}" y2="${y(n)}"/><text x="${left - 12}" y="${y(n) + 4}" text-anchor="end">${n}</text>`);
+  // Missade kvällar hoppas över, så att de inte ser ut som noll game.
+  const points = (l) => l[chartMode].flatMap((n, i) => (n === null ? [] : [[x(i).toFixed(1), y(n).toFixed(1)]]));
+  const dots = chartMode === 'night' && dates.length <= 20;
+  const mode = (k, t) => `<button data-a="chart" data-v="${k}" aria-pressed="${k === chartMode}">${t}</button>`;
+  return `<section><h2>Game över tid</h2><div class="card">
+      <div class="switch">${mode('night', 'Per kväll')}${mode('total', 'Sammanlagt')}</div>
+      <div id="readout">${readout()}</div>
+      <svg id="chart" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" tabindex="0" role="img" aria-label="${chartMode === 'night' ? 'Vunna game per kväll' : 'Sammanlagda game efter varje kväll'}. Siffrorna finns också under Kvällar.">
+        <g class="grid">${grid.join('')}
+          <text x="${x(0)}" y="${h - 4}" text-anchor="middle">v. ${isoWeek(dates[0])}</text>
+          <text x="${x(last)}" y="${h - 4}" text-anchor="middle">v. ${isoWeek(dates[last])}</text></g>
+        <line id="cross" x1="${x(last)}" x2="${x(last)}" y1="${top}" y2="${h - bottom}"/>
+        ${lines.map((l) => `<polyline style="stroke:${colorOf(l.id)}" points="${points(l).map((p) => p.join()).join(' ')}"/>`).join('')}
+        ${dots ? lines.map((l) => points(l).map(([a, b]) => `<circle r="3" style="fill:${colorOf(l.id)}" cx="${a}" cy="${b}"/>`).join('')).join('') : ''}
+        <g id="marks">${marks()}</g>
+      </svg></div>
+      <p class="muted">Dra över diagrammet för att se en viss kväll.</p></section>`;
+}
+
+const marks = () => chart.lines.map((l) => {
+  const n = l[chartMode][chart.at];
+  return n === null ? '' : `<circle r="5.5" style="fill:${colorOf(l.id)}" cx="${chart.x(chart.at)}" cy="${chart.y(n)}"/>`;
+}).join('');
+
+function readout() {
+  const { dates, lines, at } = chart;
+  return `<b>${niceDate(dates[at])}</b> <span class="muted">v. ${isoWeek(dates[at])}</span><div class="legend">${lines
+    .map((l) => `<span><i style="background:${colorOf(l.id)}"></i><span class="who">${esc(l.name)}</span><b class="num">${l[chartMode][at] ?? '–'}</b></span>`).join('')}</div>`;
+}
+
+function pickEvening(i) {
+  chart.at = Math.max(0, Math.min(chart.last, i));
+  $('#readout').innerHTML = readout();
+  $('#marks').innerHTML = marks();
+  $('#cross').setAttribute('x1', chart.x(chart.at)); $('#cross').setAttribute('x2', chart.x(chart.at));
+}
+
+function averageView(rows) {
+  const list = [...rows].sort((a, b) => b.avg - a.avg);
+  const max = list[0].avg || 1;
+  return `<section><h2>Snittgame per kväll</h2><div class="card bars">${list.map((r) => `
+      <span class="who">${esc(r.name)}</span><span class="track"><i style="width:${(r.avg / max) * 100}%;background:${colorOf(r.id)}"></i></span><b class="num">${dec(r.avg)}</b>`).join('')}</div>
+      <p class="muted">Räknat på de kvällar spelaren var med.</p></section>`;
+}
 
 function eveningsView() {
   const evs = inSeason().sort((a, b) => b.date.localeCompare(a.date));
   if (!evs.length) return empty('Inga kvällar än den här säsongen.');
-  return `<section><div class="list">${evs.map((e) => `
-    <button class="row" data-a="edit-evening" data-v="${e.date}">
-      <span class="date"><b>${niceDate(e.date)}</b><br><span class="muted">v. ${isoWeek(e.date)}</span></span>
-      <span class="grow"><span class="scores">${scores(e.games)}</span>${winnerOf(e.games) === TIE ? '<span class="muted">Oavgjort</span>' : ''}</span>
-    </button>`).join('')}</div>
+  // En kolumn per spelare, i samma ordning varje kväll, så att siffrorna går att jämföra uppifrån och ned.
+  const cols = sorted().filter((p) => evs.some((e) => p.id in e.games));
+  const row = (e) => {
+    const win = winnerOf(e.games);
+    const best = Math.max(...Object.values(e.games));
+    const spoken = cols.filter((p) => p.id in e.games).map((p) => `${p.name} ${e.games[p.id]} game`).join(', ');
+    return `<button class="row night" data-a="edit-evening" data-v="${e.date}" aria-label="${esc(`${niceDate(e.date)}: ${spoken}. ${win === TIE ? 'Oavgjort' : `${nameOf(win)} vann kvällen`}`)}">
+      <span class="date"><b>${niceDate(e.date)}</b><br><span class="muted">${win === TIE ? 'Oavgjort' : `v. ${isoWeek(e.date)}`}</span></span>
+      ${cols.map((p) => (p.id in e.games
+    ? `<span class="score num ${p.id === win ? 'won' : win === TIE && e.games[p.id] === best ? 'tied' : ''}">${e.games[p.id]}</span>`
+    : '<span class="score none">–</span>')).join('')}</button>`;
+  };
+  return `<section style="--cols:${cols.length}"><h2>Vunna game per kväll</h2>
+    <p class="muted key"><span class="score won">3</span> vann kvällen <span class="score none">–</span> inte med</p>
+    <div class="list"><div class="row night names" aria-hidden="true"><span class="date"></span>${cols.map((p) => `<span>${esc(p.name)}</span>`).join('')}</div>
+    ${evs.map(row).join('')}</div>
     <p class="muted">Tryck på en kväll för att ändra den.</p></section>`;
 }
 
@@ -143,7 +216,7 @@ const GOOGLE_G = `<svg viewBox="0 0 48 48" width="28" height="28" aria-hidden="t
   <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></g></svg>`;
 
 function gateView() {
-  const wrap = (title, body) => `<div class="gate"><div class="ball"></div><h1>${title}</h1>${body}</div>`;
+  const wrap = (title, body) => `<div class="gate">${BALL}<h1>${title}</h1>${body}</div>`;
   const out = '<button class="link" data-a="signout">Logga ut</button>';
   switch (state.phase) {
     case 'loading': return wrap('Squashtabellen', '<p class="muted">Laddar…</p>');
@@ -242,6 +315,7 @@ $('#sheet').addEventListener('close', () => { draft = null; armed = null; });
 const actions = {
   tab(v) { tab = v; render(); scrollTo(0, 0); },
   gate(v) { gate = v; render(); },
+  chart(v) { chartMode = v; render(); },
   close,
   player: (id) => open('stats', { id }),
   'new-evening': () => (active().length ? open('evening', { old: null, date: today(), games: {} }) : toast('Lägg till spelare under Mer först.')),
@@ -333,6 +407,53 @@ document.addEventListener('submit', async (ev) => {
   } catch (e) { fail(e); } finally { if (btn) btn.disabled = false; }
 });
 
+// Diagrammet: finger, mus eller piltangenter väljer kväll.
+const chartMove = (ev) => {
+  const svg = ev.target.closest?.('#chart');
+  if (!svg || !chart) return;
+  const box = svg.getBoundingClientRect();
+  const px = (ev.clientX - box.left) * (svg.viewBox.baseVal.width / box.width);
+  pickEvening(Math.round((px - chart.x(0)) / (chart.x(1) - chart.x(0))));
+};
+document.addEventListener('pointerdown', chartMove);
+document.addEventListener('pointermove', chartMove);
+document.addEventListener('keydown', (ev) => {
+  if (ev.target.id !== 'chart' || !['ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
+  ev.preventDefault();
+  pickEvening(chart.at + (ev.key === 'ArrowLeft' ? -1 : 1));
+});
+let lastWidth = document.documentElement.clientWidth;
+addEventListener('resize', () => {
+  const width = document.documentElement.clientWidth;
+  if (width === lastWidth) return; // mobilens adressfält ändrar bara höjden
+  lastWidth = width;
+  if (state.phase === 'ready' && tab === 'table') render();
+});
+
+/* ---------- Bollen ---------- */
+
+// Ögonen styrs med CSS-variabler på <html>, så att blicken ligger kvar när sidan ritas om.
+const mood = (name, value) => document.documentElement.style.setProperty(`--${name}`, value);
+const LOOKS = [[0, 0], [0, 0], [0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1]];
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function blink() { mood('lid', 0.1); await wait(130); mood('lid', 1); }
+async function live() {
+  for (;;) {
+    await wait(900 + Math.random() * 2600);
+    if (document.hidden) continue;
+    if (calm.matches) { mood('look-x', 0); mood('look-y', 0); continue; }
+    const dice = Math.random();
+    if (dice < 0.45) {
+      await blink();
+      if (Math.random() < 0.25) { await wait(140); await blink(); }
+    } else if (dice < 0.9) {
+      const [lx, ly] = LOOKS[Math.floor(Math.random() * LOOKS.length)];
+      mood('look-x', lx); mood('look-y', ly);
+    } else { mood('hop', 1); await wait(180); mood('hop', 0); }
+  }
+}
+
 /* ---------- Start ---------- */
 
 function emit(next) {
@@ -354,3 +475,4 @@ if (window.createDemoStore) {
     .catch((e) => { fail(e); emit({ phase: 'offline' }); });
   navigator.serviceWorker?.register('sw.js').catch(console.warn);
 }
+live();

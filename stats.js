@@ -58,6 +58,22 @@ export function table(players, evenings) {
     .sort((a, b) => b.games - a.games || b.wins - a.wins || b.nights - a.nights || a.order - b.order);
 }
 
+// Kväll för kväll för varje spelare: game den kvällen (null = inte med) och sammanlagt hittills.
+export function history(players, evenings) {
+  const evs = [...evenings].sort((a, b) => a.date.localeCompare(b.date));
+  return {
+    dates: evs.map((e) => e.date),
+    lines: players.filter((p) => evs.some((e) => p.id in e.games)).map((p) => {
+      let sum = 0;
+      return {
+        id: p.id, name: p.name,
+        night: evs.map((e) => e.games[p.id] ?? null),
+        total: evs.map((e) => { sum += e.games[p.id] ?? 0; return sum; }),
+      };
+    }),
+  };
+}
+
 // Turordning för klippkort: den vars senaste köp ligger längst bak i tiden står på tur.
 // Vid lika datum avgör köpet dessförinnan. Den som aldrig köpt går först.
 export function cardQueue(players, payments) {
