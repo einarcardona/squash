@@ -22,14 +22,14 @@ export function createStore(config, emit, onError) {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
   });
 
-  let state = { phase: 'loading', players: [], evenings: [], payments: [], members: [] };
+  let state = { phase: 'loading', players: [], evenings: [], payments: [], members: [], klipp: null };
   let stops = [];
   const set = (patch) => { state = { ...state, ...patch }; emit(state); };
   const stopAll = () => { stops.forEach((f) => f()); stops = []; };
 
   async function enter(user) {
     stopAll();
-    if (!user) return set({ phase: 'signedout', email: null, admin: false, players: [], evenings: [], payments: [], members: [] });
+    if (!user) return set({ phase: 'signedout', email: null, admin: false, players: [], evenings: [], payments: [], members: [], klipp: null });
     const email = user.email.toLowerCase();
     if (!user.emailVerified) return set({ phase: 'verify', email });
     let me;
@@ -54,6 +54,8 @@ export function createStore(config, emit, onError) {
         ...(waiting.size ? {} : { phase: 'ready' }),
       });
     }, (e) => { if (auth.currentUser) onError(e); }));
+    // Klippräkningen är ett tillägg: går den inte att läsa ska resten av appen fungera ändå.
+    stops.push(onSnapshot(doc(db, 'settings', 'klipp'), (d) => set({ klipp: d.exists() ? d.data() : null }), console.warn));
   }
   onAuthStateChanged(auth, enter);
 
@@ -81,14 +83,21 @@ export function createStore(config, emit, onError) {
     },
     signOut: () => signOut(auth),
 
-    saveEvening(oldDate, { date, games }) {
+    saveEvening(oldDate, { date, games, klipp }) {
       const b = writeBatch(db);
       if (oldDate && oldDate !== date) b.delete(doc(db, 'evenings', oldDate));
-      b.set(doc(db, 'evenings', date), { date, games, ...stamp() });
+      b.set(doc(db, 'evenings', date), { date, games, ...(klipp === undefined ? {} : { klipp }), ...stamp() });
       send(b.commit());
     },
     deleteEvening: (date) => send(deleteDoc(doc(db, 'evenings', date))),
-    savePayment: ({ playerId, date, cost }) => put('payments', `${date}_${playerId}`, { playerId, date, cost, ...stamp() }),
+    savePayment({ playerId, date, cost, klipp }) {
+      // Två kort samma dag av samma person ska bli två köp.
+      const base = `${date}_${playerId}`;
+      let id = base;
+      for (let n = 2; state.payments.some((p) => p.id === id); n++) id = `${base}_${n}`;
+      put('payments', id, { playerId, date, cost, ...(klipp === undefined ? {} : { klipp }), ...stamp() });
+    },
+    saveKlipp: (cfg) => put('settings', 'klipp', { ...cfg, ...stamp() }),
     deletePayment: (id) => send(deleteDoc(doc(db, 'payments', id))),
     savePlayer: ({ id, name, order, active }) => put('players', id, { name, order, active }),
     saveMember: ({ email, playerId, admin }) => put('members', email.toLowerCase(), { playerId, admin }),

@@ -74,6 +74,17 @@ export function history(players, evenings) {
   };
 }
 
+// Vad en kväll kostar i klipp. Ett klipp gäller antingen en bana eller en person, i ett visst antal minuter.
+export function klippFor(cfg, players) {
+  if (!players) return 0;
+  const units = cfg.per === 'person' ? players : Math.ceil(players / cfg.perCourt);
+  return units * Math.ceil(cfg.minutes / cfg.minutesPerKlipp);
+}
+
+// Köpta minus använda klipp. Det som registrerades innan räkningen började saknar klipp och räknas inte.
+export const klippMoves = (evenings, payments) => payments.reduce((s, p) => s + (p.klipp ?? 0), 0)
+  - evenings.reduce((s, e) => s + (e.klipp ?? 0), 0);
+
 // Turordning för klippkort: den vars senaste köp ligger längst bak i tiden står på tur.
 // Vid lika datum avgör köpet dessförinnan. Den som aldrig köpt går först.
 export function cardQueue(players, payments) {

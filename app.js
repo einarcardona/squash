@@ -1,4 +1,4 @@
-import { table, history, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, TIE } from './stats.js';
+import { table, history, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, klippFor, klippMoves, TIE } from './stats.js';
 import { firebaseConfig } from './config.js';
 
 const $ = (s) => document.querySelector(s);
@@ -87,7 +87,8 @@ function tableView() {
       <p class="muted">${evs.length} spelkvällar. Flest game vinner. Vid lika avgör vunna kvällar, sedan närvaro.</p>
     </section>
     ${chartView(evs)}
-    ${averageView(rows)}`;
+    ${averageView(rows)}
+    ${compareView(rows)}`;
 }
 
 /* Diagram: game per kväll eller sammanlagt. Dra med fingret för att se siffrorna en viss kväll. */
@@ -136,7 +137,7 @@ const marks = () => chart.lines.map((l) => {
 
 function readout() {
   const { dates, lines, at } = chart;
-  return `<b>${niceDate(dates[at])}</b> <span class="muted">v. ${isoWeek(dates[at])}</span><div class="legend">${lines
+  return `<b>V. ${isoWeek(dates[at])}</b> <span class="muted">${niceDate(dates[at])}</span><div class="legend">${lines
     .map((l) => `<span><i style="background:${colorOf(l.id)}"></i><span class="who">${esc(l.name)}</span><b class="num">${l[chartMode][at] ?? '–'}</b></span>`).join('')}</div>`;
 }
 
@@ -155,6 +156,22 @@ function averageView(rows) {
       <p class="muted">Räknat på de kvällar spelaren var med.</p></section>`;
 }
 
+// Övriga siffror sida vid sida. Bäst på varje rad är markerad.
+function compareView(rows) {
+  const cols = sorted().map((p) => rows.find((r) => r.id === p.id)).filter(Boolean);
+  const lines = [
+    ['Vunna kvällar', 'wins', String], ['Vinstprocent', 'winRate', pct], ['Deltagande', 'attendance', pct],
+    ['Stabilt spel', 'stable', pct], ['Vinster i rad nu', 'streak', String],
+  ];
+  return `<section><h2>Statistik</h2><div class="list"><table class="compare">
+      <thead><tr><td></td>${cols.map((r) => `<th scope="col">${esc(r.name)}</th>`).join('')}</tr></thead>
+      <tbody>${lines.map(([title, key, show]) => {
+    const best = Math.max(...cols.map((r) => r[key] ?? 0));
+    return `<tr><th scope="row">${title}</th>${cols.map((r) => `<td class="num ${best > 0 && r[key] === best ? 'best' : ''}">${show(r[key])}</td>`).join('')}</tr>`;
+  }).join('')}</tbody></table></div>
+      <p class="muted">Vinstprocent är andelen spelade kvällar som spelaren vann. Stabilt spel visar hur jämna resultaten är, 100 % är lika många game varje gång.</p></section>`;
+}
+
 function eveningsView() {
   const evs = inSeason().sort((a, b) => b.date.localeCompare(a.date));
   if (!evs.length) return empty('Inga kvällar än den här säsongen.');
@@ -164,8 +181,8 @@ function eveningsView() {
     const win = winnerOf(e.games);
     const best = Math.max(...Object.values(e.games));
     const spoken = cols.filter((p) => p.id in e.games).map((p) => `${p.name} ${e.games[p.id]} game`).join(', ');
-    return `<button class="row night" data-a="edit-evening" data-v="${e.date}" aria-label="${esc(`${niceDate(e.date)}: ${spoken}. ${win === TIE ? 'Oavgjort' : `${nameOf(win)} vann kvällen`}`)}">
-      <span class="date"><b>${niceDate(e.date)}</b><br><span class="muted">${win === TIE ? 'Oavgjort' : `v. ${isoWeek(e.date)}`}</span></span>
+    return `<button class="row night" data-a="edit-evening" data-v="${e.date}" aria-label="${esc(`Vecka ${isoWeek(e.date)}, ${niceDate(e.date)}: ${spoken}. ${win === TIE ? 'Oavgjort' : `${nameOf(win)} vann kvällen`}`)}">
+      <span class="date"><b>V. ${isoWeek(e.date)}</b><br><span class="muted">${niceDate(e.date)}${win === TIE ? '<br>Oavgjort' : ''}</span></span>
       ${cols.map((p) => (p.id in e.games
     ? `<span class="score num ${p.id === win ? 'won' : win === TIE && e.games[p.id] === best ? 'tied' : ''}">${e.games[p.id]}</span>`
     : '<span class="score none">–</span>')).join('')}</button>`;
@@ -181,7 +198,7 @@ function cardsView() {
   const queue = cardQueue(state.players, state.payments);
   const list = [...state.payments].sort((a, b) => b.date.localeCompare(a.date) || nameOf(a.playerId).localeCompare(nameOf(b.playerId)));
   if (!queue.length) return empty('Lägg till spelare under Mer först.');
-  return `
+  return `${klippView()}
     <section><h2>Turordning</h2><div class="list">${queue.map((p, i) => `
       <div class="row ${i ? '' : 'leader'}"><span class="pos num">${i + 1}</span>
         <span class="grow"><b>${esc(p.name)}</b><br><span class="muted">${p.dates[0] ? `Köpte senast ${longDate(p.dates[0])}` : 'Har inte köpt än'}</span></span>
@@ -189,6 +206,27 @@ function cardsView() {
     <section><h2>Köp</h2>${list.length ? `<div class="list">${list.map((p) => `
       <button class="row" data-a="edit-payment" data-v="${esc(p.id)}"><span class="grow"><b>${esc(nameOf(p.playerId))}</b><br><span class="muted">${longDate(p.date)}</span></span><span class="num">${kr(p.cost)}</span></button>`).join('')}</div>
       <p class="muted">Totalt ${kr(list.reduce((s, p) => s + p.cost, 0))}.</p>` : empty('Inga köp än.')}</section>`;
+}
+
+const klippLeft = () => state.klipp.start + klippMoves(state.evenings, state.payments);
+
+function klippView() {
+  const cfg = state.klipp;
+  if (!cfg) {
+    return state.admin ? `<section><h2>Klipp kvar</h2><p class="muted">Appen kan hålla reda på hur många klipp ni har kvar.</p>
+      <button class="btn" data-a="klipp-settings">Börja räkna klipp</button></section>` : '';
+  }
+  const left = klippLeft();
+  const all = Math.max(2, active().length);
+  const few = Math.max(2, all - 1);
+  const evening = klippFor(cfg, few);
+  const need = klippFor(cfg, all);
+  const note = left < 0 ? 'Fler klipp är använda än köpta. Stäm av mot korten.'
+    : left < need ? 'Dags att köpa ett nytt kort.' : `Räcker till ungefär ${Math.floor(left / evening)} kvällar.`;
+  const cost = [...new Set([few, all])].map((n) => `${klippFor(cfg, n)} klipp för ${n} spelare`).join(', ');
+  return `<section><h2>Klipp kvar</h2><div class="card klipp ${left < need ? 'low' : ''}">
+      <span class="left num">${left}</span><span><b>${note}</b><br><span class="muted">${cfg.minutes} min kostar ${cost}.</span></span></div>
+      ${state.admin ? '<button class="btn" data-a="klipp-settings">Ändra saldo och regler</button>' : ''}</section>`;
 }
 
 function moreView() {
@@ -266,16 +304,31 @@ const sheets = {
         ${on ? `<div class="step"><button type="button" data-a="dec" data-v="${esc(p.id)}" aria-label="Minska ${esc(p.name)}">−</button><output class="num" aria-label="${esc(p.name)} game">${d.games[p.id]}</output><button type="button" data-a="inc" data-v="${esc(p.id)}" aria-label="Öka ${esc(p.name)}">+</button></div>` : '<span class="muted">Inte med</span>'}</div>`;
   }).join('')}</div>
       <p class="verdict" role="status">${clash ? 'Det finns redan en kväll det datumet. Ändra den i stället.' : !played.length ? 'Kryssa i vilka som spelade.' : win === TIE ? 'Oavgjort' : `${esc(nameOf(win))} vinner kvällen`}</p>
+      ${!state.klipp ? '' : d.klipp === undefined ? '<p class="muted">Kvällen är från innan ni började räkna klipp.</p>'
+    : `<div class="player"><span class="check">Klipp för kvällen</span><div class="step"><button type="button" data-a="klipp-dec" data-v="klipp" aria-label="Färre klipp">−</button><output class="num" aria-label="Klipp">${d.klipp}</output><button type="button" data-a="klipp-inc" data-v="klipp" aria-label="Fler klipp">+</button></div></div>`}
       <button class="btn go" data-a="save" ${clash || !played.length || !d.date ? 'disabled' : ''}>Spara kväll</button>
       ${d.old ? del('kvällen') : ''}`;
   },
   payment: (d) => `${head(d.id ? 'Köp' : 'Nytt köp')}
       <form class="stack" data-form="payment">
-      ${d.id ? `<p><b>${esc(nameOf(d.playerId))}</b><br>${longDate(d.date)}, ${kr(d.cost)}</p>${del('köpet')}` : `
+      ${d.id ? `<p><b>${esc(nameOf(d.playerId))}</b><br>${longDate(d.date)}, ${kr(d.cost)}${d.klipp ? `, ${d.klipp} klipp` : ''}</p>${del('köpet')}` : `
       <label class="field">Vem köpte?<select name="playerId">${playerOptions(active(), d.playerId)}</select></label>
       <label class="field">Datum<input name="date" type="date" value="${d.date}" required></label>
       <label class="field">Kostnad (kr)<input name="cost" type="number" inputmode="numeric" min="0" value="${d.cost}" required></label>
+      ${state.klipp ? `<label class="field">Klipp på kortet<input name="klipp" type="number" inputmode="numeric" min="0" max="200" step="1" value="${state.klipp.perCard}" required></label>` : ''}
       <button class="btn go">Spara köp</button>`}</form>`,
+  klipp(d) {
+    const num = (name, label, value, min = 1) => `<label class="field">${label}<input name="${name}" type="number" inputmode="numeric" min="${min}" max="500" step="1" value="${value}" required></label>`;
+    return `${head('Klipp')}<form class="stack" data-form="klipp">
+      ${num('left', 'Klipp kvar på korten just nu', d.left, 0)}
+      ${num('perCard', 'Klipp på ett nytt kort', d.perCard)}
+      <label class="field">Ett klipp gäller<select name="per"><option value="court" ${d.per === 'court' ? 'selected' : ''}>en bana</option><option value="person" ${d.per === 'person' ? 'selected' : ''}>en person</option></select></label>
+      ${num('minutesPerKlipp', 'Minuter per klipp', d.minutesPerKlipp)}
+      ${num('minutes', 'Så länge spelar ni (minuter)', d.minutes)}
+      ${num('perCourt', 'Högst så många spelare på en bana', d.perCourt)}
+      <p class="muted">Nya regler gäller från nästa kväll ni lägger till. Tidigare kvällar ändras inte.</p>
+      <button class="btn go">Spara</button></form>`;
+  },
   player: (d) => `${head(d.id ? 'Ändra spelare' : 'Ny spelare')}
       <form class="stack" data-form="player">
       <label class="field">Namn<input name="name" maxlength="30" value="${esc(d.name)}" required></label>
@@ -318,8 +371,15 @@ const actions = {
   chart(v) { chartMode = v; render(); },
   close,
   player: (id) => open('stats', { id }),
-  'new-evening': () => (active().length ? open('evening', { old: null, date: today(), games: {} }) : toast('Lägg till spelare under Mer först.')),
-  'edit-evening': (d) => open('evening', { old: d, date: d, games: { ...state.evenings.find((e) => e.date === d).games } }),
+  'new-evening': () => (active().length ? open('evening', { old: null, date: today(), games: {}, ...(state.klipp ? { klipp: 0, auto: true } : {}) }) : toast('Lägg till spelare under Mer först.')),
+  'edit-evening'(d) {
+    const e = state.evenings.find((x) => x.date === d);
+    // Räkna om klippen när någon kryssas i eller ur, om de inte är ändrade för hand.
+    open('evening', { old: d, date: d, games: { ...e.games }, klipp: e.klipp, auto: !!state.klipp && e.klipp === klippFor(state.klipp, Object.keys(e.games).length) });
+  },
+  'klipp-settings': () => open('klipp', { perCard: 10, per: 'court', minutesPerKlipp: 30, minutes: 60, perCourt: 3, ...state.klipp, left: state.klipp ? Math.max(0, klippLeft()) : '' }),
+  'klipp-inc'() { draft.klipp = Math.min(200, draft.klipp + 1); draft.auto = false; drawSheet(); },
+  'klipp-dec'() { draft.klipp = Math.max(0, draft.klipp - 1); draft.auto = false; drawSheet(); },
   'new-payment'() {
     const last = [...state.payments].sort((a, b) => b.date.localeCompare(a.date))[0];
     open('payment', { playerId: cardQueue(state.players, state.payments)[0]?.id, date: today(), cost: last?.cost ?? '' });
@@ -332,7 +392,7 @@ const actions = {
   inc(id) { draft.games[id] = Math.min(99, draft.games[id] + 1); drawSheet(); },
   dec(id) { draft.games[id] = Math.max(0, draft.games[id] - 1); drawSheet(); },
   save() {
-    store.saveEvening(draft.old, { date: draft.date, games: draft.games });
+    store.saveEvening(draft.old, { date: draft.date, games: draft.games, klipp: draft.klipp });
     season = seasonOf(draft.date);
     close(); render(); toast('Kvällen är sparad.');
   },
@@ -360,7 +420,10 @@ document.addEventListener('change', async (ev) => {
   const { change, v } = ev.target.dataset;
   if (change === 'season') { season = ev.target.value; render(); }
   if (change === 'date') { draft.date = ev.target.value; drawSheet(); }
-  if (change === 'played') { if (ev.target.checked) draft.games[v] = 0; else delete draft.games[v]; drawSheet(); }
+  if (change === 'played') { if (ev.target.checked) draft.games[v] = 0; else delete draft.games[v];
+    if (draft.auto) draft.klipp = klippFor(state.klipp, Object.keys(draft.games).length);
+    drawSheet();
+  }
   if (change === 'import') {
     try {
       const data = JSON.parse(await ev.target.files[0].text());
@@ -385,9 +448,16 @@ document.addEventListener('submit', async (ev) => {
         else { await store.reset(f.email.trim()); gate = 'in'; render(); toast('Om adressen har ett konto kommer en länk dit.'); }
         break;
       case 'payment':
-        store.savePayment({ playerId: f.playerId, date: f.date, cost: Number(f.cost) });
+        store.savePayment({ playerId: f.playerId, date: f.date, cost: Number(f.cost), klipp: f.klipp === undefined ? undefined : Number(f.klipp) });
         close(); toast('Köpet är sparat.');
         break;
+      case 'klipp': {
+        const [left, perCard, minutesPerKlipp, minutes, perCourt] = ['left', 'perCard', 'minutesPerKlipp', 'minutes', 'perCourt'].map((k) => Number(f[k]));
+        // Spara skillnaden mot det som redan är registrerat, så att saldot stämmer från och med nu.
+        store.saveKlipp({ start: left - klippMoves(state.evenings, state.payments), perCard, per: f.per, minutesPerKlipp, minutes, perCourt });
+        close(); toast('Klippen är sparade.');
+        break;
+      }
       case 'player': {
         const order = draft.order ?? Math.max(0, ...state.players.map((p) => p.order)) + 1;
         store.savePlayer({ id: draft.id ?? `p${Date.now().toString(36)}`, name: f.name.trim(), order, active: !!f.active });
