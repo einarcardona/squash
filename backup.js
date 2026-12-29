@@ -7,7 +7,7 @@ const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefin
 const PLAYER = ['id', 'name', 'order', 'active'];
 const EVENING = ['date', 'games', 'klipp'];
 const PAYMENT = ['id', 'playerId', 'date', 'cost', 'klipp'];
-const KLIPP = ['start', 'perCard', 'per', 'minutesPerKlipp', 'minutes', 'perCourt'];
+const KLIPP = ['start', 'perCard', 'per', 'minutesPerKlipp', 'minutes', 'perCourt', 'kcal'];
 
 export function exportData({ players, evenings, payments, klipp }) {
   return {

@@ -1,4 +1,4 @@
-import { table, history, meetings, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, klippFor, klippMoves, klippRange, TIE } from './stats.js';
+import { table, history, meetings, seasonsOf, seasonOf, isoWeek, winnerOf, cardQueue, klippFor, klippMoves, klippRange, calories, KCAL, TIE } from './stats.js';
 import { exportData, readImport } from './backup.js';
 import { firebaseConfig } from './config.js';
 
@@ -87,7 +87,7 @@ function tableView() {
   const rows = table(state.players, evs);
   if (!rows.length) return empty('Inga kvällar än den här säsongen. Lägg till den första när ni har spelat.');
   return `
-    <section>
+    <section><h2>Ställning</h2>
       <div class="list">${rows.map((r, i) => `
         <button class="row ${i ? '' : 'leader'}" data-a="player" data-v="${esc(r.id)}">
           ${place(i + 1)}
@@ -99,6 +99,7 @@ function tableView() {
     </section>
     ${chartView(evs)}
     ${averageView(rows)}
+    ${caloriesView(rows, evs)}
     ${compareView(rows)}`;
 }
 
@@ -165,6 +166,16 @@ function averageView(rows) {
   return `<section><h2>Snittgame per kväll</h2><div class="card bars">${list.map((r) => `
       <span class="who">${esc(r.name)}</span><span class="track"><i style="width:${(r.avg / max) * 100}%;background:${colorOf(r.id)}"></i></span><b class="num">${dec(r.avg)}</b>`).join('')}</div>
       <p class="muted">Räknat på de kvällar spelaren var med.</p></section>`;
+}
+
+function caloriesView(rows, evs) {
+  const burned = calories(evs, state.klipp);
+  const list = [...rows].sort((a, b) => burned[b.id] - burned[a.id]);
+  const max = burned[list[0].id] || 1;
+  const about = (n) => `${(Math.round(n / 100) * 100).toLocaleString('sv-SE')} kcal`;
+  return `<section><h2>Brända kalorier</h2><div class="card bars">${list.map((r) => `
+      <span class="who">${esc(r.name)}</span><span class="track"><i style="width:${(burned[r.id] / max) * 100}%;background:${colorOf(r.id)}"></i></span><b class="num">${about(burned[r.id])}</b>`).join('')}</div>
+      <p class="muted">Tillsammans ungefär ${about(list.reduce((s, r) => s + burned[r.id], 0))}. Uppskattat från ${state.klipp?.kcal ?? KCAL} kcal per timme på banan. Är ni tre på en bana räknas två tredjedelar av tiden.</p></section>`;
 }
 
 const OVER_TEXT = 'Game över snittet är spelarens game minus kvällens snitt per spelare, summerat över kvällarna.';
@@ -338,7 +349,7 @@ const sheets = {
       ${state.klipp ? `<label class="field">Klipp på kortet<input name="klipp" type="number" inputmode="numeric" min="0" max="200" step="1" value="${state.klipp.perCard}" required></label>` : ''}
       <button class="btn go">Spara köp</button>`}</form>`,
   klipp(d) {
-    const num = (name, label, value, min = 1) => `<label class="field">${label}<input name="${name}" type="number" inputmode="numeric" min="${min}" max="500" step="1" value="${value}" required></label>`;
+    const num = (name, label, value, min = 1, max = 500) => `<label class="field">${label}<input name="${name}" type="number" inputmode="numeric" min="${min}" max="${max}" step="1" value="${value}" required></label>`;
     return `${head('Klipp')}<form class="stack" data-form="klipp">
       ${num('left', 'Klipp kvar på korten just nu', d.left, 0)}
       ${num('perCard', 'Klipp på ett nytt kort', d.perCard)}
@@ -346,7 +357,9 @@ const sheets = {
       ${num('minutesPerKlipp', 'Minuter per klipp', d.minutesPerKlipp)}
       ${num('minutes', 'Så länge spelar ni (minuter)', d.minutes)}
       ${num('perCourt', 'Högst så många spelare på en bana', d.perCourt)}
-      <p class="muted">Nya regler gäller från nästa kväll ni lägger till. Tidigare kvällar ändras inte.</p>
+      <p class="muted">Nya klippregler gäller från nästa kväll ni lägger till. Klippen för tidigare kvällar ändras inte.</p>
+      ${num('kcal', 'Kalorier per timme på banan (kcal)', d.kcal, 100, 2000)}
+      <p class="muted">En uppskattning, samma för alla. Kalorierna räknas om även för tidigare kvällar.</p>
       <button class="btn go">Spara</button></form>`;
   },
   player: (d) => `${head(d.id ? 'Ändra spelare' : 'Ny spelare')}
@@ -434,7 +447,7 @@ const actions = {
     // Räkna om klippen när någon kryssas i eller ur, om de inte är ändrade för hand.
     open('evening', { old: d, date: d, games: { ...e.games }, klipp: e.klipp, auto: !!state.klipp && e.klipp === klippFor(state.klipp, Object.keys(e.games).length) });
   },
-  'klipp-settings': () => open('klipp', { perCard: 10, per: 'court', minutesPerKlipp: 30, minutes: 60, perCourt: 3, ...state.klipp, left: state.klipp ? Math.max(0, klippLeft()) : '' }),
+  'klipp-settings': () => open('klipp', { perCard: 10, per: 'court', minutesPerKlipp: 30, minutes: 60, perCourt: 3, kcal: KCAL, ...state.klipp, left: state.klipp ? Math.max(0, klippLeft()) : '' }),
   'klipp-inc'() { draft.klipp = Math.min(200, draft.klipp + 1); draft.auto = false; drawSheet(); },
   'klipp-dec'() { draft.klipp = Math.max(0, draft.klipp - 1); draft.auto = false; drawSheet(); },
   'new-payment'() {
@@ -509,9 +522,9 @@ document.addEventListener('submit', async (ev) => {
         close(); toast('Köpet är sparat.');
         break;
       case 'klipp': {
-        const [left, perCard, minutesPerKlipp, minutes, perCourt] = ['left', 'perCard', 'minutesPerKlipp', 'minutes', 'perCourt'].map((k) => Number(f[k]));
+        const [left, perCard, minutesPerKlipp, minutes, perCourt, kcal] = ['left', 'perCard', 'minutesPerKlipp', 'minutes', 'perCourt', 'kcal'].map((k) => Number(f[k]));
         // Spara skillnaden mot det som redan är registrerat, så att saldot stämmer från och med nu.
-        store.saveKlipp({ start: left - klippMoves(state.evenings, state.payments), perCard, per: f.per, minutesPerKlipp, minutes, perCourt });
+        store.saveKlipp({ start: left - klippMoves(state.evenings, state.payments), perCard, per: f.per, minutesPerKlipp, minutes, perCourt, kcal });
         close(); toast('Klippen är sparade.');
         break;
       }

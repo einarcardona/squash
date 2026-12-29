@@ -110,6 +110,20 @@ export function klippFor(cfg, players) {
   return units * Math.ceil(cfg.minutes / cfg.minutesPerKlipp);
 }
 
+// Uppskattade kalorier per spelare: { playerId: kcal }. Två spelar åt gången på varje bana,
+// så är de tre på en bana spelar var och en två tredjedelar av tiden. Vilan räknas inte.
+export const KCAL = 650; // per timme, ungefär vad en studie av motionärer mätte (661)
+export function calories(evenings, cfg) {
+  const { minutes = 60, perCourt = 3, kcal = KCAL } = cfg ?? {};
+  const sum = {};
+  for (const e of evenings) {
+    const ids = Object.keys(e.games);
+    const share = Math.min(1, (2 * Math.ceil(ids.length / perCourt)) / ids.length);
+    for (const id of ids) sum[id] = (sum[id] ?? 0) + kcal * (minutes / 60) * share;
+  }
+  return sum;
+}
+
 // Hur många kvällar klippen räcker: [om alla kommer, om en saknas].
 export function klippRange(cfg, left, players) {
   const all = Math.max(2, players);
